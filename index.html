@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Discord ANSI Text Generator</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        /* Custom Scrollbar for that Discord feel */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #2b2d31;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #1a1b1e;
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #111214;
+        }
+
+        .discord-font {
+            font-family: 'gg sans', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+        }
+    </style>
+</head>
+<body class="bg-[#313338] text-gray-100 discord-font h-screen overflow-hidden">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // --- Constants & Mappings ---
+
+        // ANSI Escape Code: \u001b
+        const ESC = '\u001b';
+
+        const STYLES = {
+            bold: { code: 1, label: 'Bold', className: 'font-bold', type: 'style' },
+            underline: { code: 4, label: 'Underline', className: 'underline', type: 'style' },
+        };
+
+        // Expanded Text Colors (Standard + Bright/Bold variants)
+        // Discord uses '1;' for "Bright" colors, which renders as Bold + Color
+        const FG_COLORS = {
+            // Standard (0;3x)
+            gray: { ansi: '0;30', label: 'Dark Gray', color: '#4f545c', preview: 'text-[#4f545c]' },
+            red: { ansi: '0;31', label: 'Red', color: '#f87171', preview: 'text-red-400' },
+            green: { ansi: '0;32', label: 'Green', color: '#4ade80', preview: 'text-green-400' },
+            yellow: { ansi: '0;33', label: 'Yellow', color: '#facc15', preview: 'text-yellow-400' },
+            blue: { ansi: '0;34', label: 'Blue', color: '#60a5fa', preview: 'text-blue-400' },
+            pink: { ansi: '0;35', label: 'Pink', color: '#f472b6', preview: 'text-pink-400' },
+            cyan: { ansi: '0;36', label: 'Cyan', color: '#22d3ee', preview: 'text-cyan-400' },
+            white: { ansi: '0;37', label: 'White', color: '#ffffff', preview: 'text-white' },
+
+            // Bright/Bold (1;3x)
+            'bright-gray': { ansi: '1;30', label: 'Light Gray', color: '#a6a8ad', preview: 'text-[#a6a8ad] font-bold' },
+            'bright-red': { ansi: '1;31', label: 'Bright Red', color: '#ef4444', preview: 'text-red-500 font-bold' }, // Slightly more intense
+            'bright-green': { ansi: '1;32', label: 'Bright Green', color: '#22c55e', preview: 'text-green-500 font-bold' },
+            'bright-yellow': { ansi: '1;33', label: 'Bright Yellow', color: '#eab308', preview: 'text-yellow-500 font-bold' },
+            'bright-blue': { ansi: '1;34', label: 'Bright Blue', color: '#3b82f6', preview: 'text-blue-500 font-bold' },
+            'bright-pink': { ansi: '1;35', label: 'Bright Pink', color: '#db2777', preview: 'text-pink-500 font-bold' },
+            'bright-cyan': { ansi: '1;36', label: 'Bright Cyan', color: '#06b6d4', preview: 'text-cyan-500 font-bold' },
+            'bright-white': { ansi: '1;37', label: 'Bright White', color: '#ffffff', preview: 'text-white font-bold shadow-white drop-shadow-[0_0_2px_rgba(255,255,255,0.5)]' },
+        };
+
+        // Background Colors - ANSI 40-47
+        const BG_COLORS = {
+            'bg-firefly': { code: 40, label: 'Firefly Blue', tw: 'bg-[#002b36]', color: '#002b36' }, // Dark Blue
+            'bg-orange': { code: 41, label: 'Orange', tw: 'bg-orange-500 text-black', color: '#f97316' },
+            'bg-marble': { code: 42, label: 'Marble Blue', tw: 'bg-teal-600 text-white', color: '#0d9488' },
+            'bg-turquoise': { code: 43, label: 'Turquoise', tw: 'bg-cyan-700 text-white', color: '#0e7490' },
+            'bg-gray': { code: 44, label: 'Gray', tw: 'bg-gray-600 text-white', color: '#4b5563' },
+            'bg-indigo': { code: 45, label: 'Indigo', tw: 'bg-indigo-500 text-white', color: '#6366f1' },
+            'bg-lightgray': { code: 46, label: 'Light Gray', tw: 'bg-gray-300 text-black', color: '#d1d5db' },
+            'bg-white': { code: 47, label: 'White', tw: 'bg-white text-black', color: '#ffffff' },
+        };
+
+        // --- Helper Functions ---
+
+        // Wraps selected text in the textarea with tags e.g., <red>...</red>
+        const wrapSelection = (textareaRef, tag) => {
+            const textarea = textareaRef.current;
+            if (!textarea) return;
+
+            const start = textarea.selectionStart;
+            const end = textarea.selectionEnd;
+            const text = textarea.value;
+            const selectedText = text.substring(start, end);
+
+            if (selectedText.length === 0) return; // Don't wrap empty selections
+
+            const before = text.substring(0, start);
+            const after = text.substring(end);
+            const newText = `${before}<${tag}>${selectedText}</${tag}>${after}`;
+
+            // Function to set native value setter for React to detect change
+            const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+            nativeInputValueSetter.call(textarea, newText);
+
+            const event = new Event('input', { bubbles: true });
+            textarea.dispatchEvent(event);
+
+            setTimeout(() => {
+                textarea.focus();
+                textarea.setSelectionRange(start, start + selectedText.length + (tag.length * 2) + 5);
+            }, 0);
+        };
+
+        // Recursive parser to turn tagged text into React elements for Preview
+        const parseToReact = (text) => {
+            const tagRegex = /<([a-zA-Z0-9-]+)>(.*?)<\/\1>/gs;
+            const parts = [];
+            let lastIndex = 0;
+            let match;
+
+            while ((match = tagRegex.exec(text)) !== null) {
+                // Add text before the tag
+                if (match.index > lastIndex) {
+                    parts.push(text.substring(lastIndex, match.index));
+                }
+
+                const tagName = match[1];
+                const innerContent = match[2];
+
+                // Determine style
+                let className = "";
+                let style = {};
+
+                if (STYLES[tagName]) className += STYLES[tagName].className + " ";
+
+                if (FG_COLORS[tagName]) {
+                    // We use Tailwind classes from 'preview' key if possible, or fallback to inline style
+                    if (FG_COLORS[tagName].preview) {
+                        // If preview is a string of classes
+                        className += FG_COLORS[tagName].preview + " ";
+                    } else {
+                        style.color = FG_COLORS[tagName].color;
+                    }
+                }
+
+                if (BG_COLORS[tagName]) {
+                     style.backgroundColor = BG_COLORS[tagName].color;
+                     if(['bg-white', 'bg-lightgray', 'bg-orange'].includes(tagName)) {
+                         style.color = 'black';
+                     } else {
+                         style.color = 'white';
+                     }
+                }
+
+                // Recurse for inner content
+                parts.push(
+                    <span key={match.index} className={className} style={style}>
+                        {parseToReact(innerContent)}
+                    </span>
+                );
+
+                lastIndex = tagRegex.lastIndex;
+            }
+
+            // Add remaining text
+            if (lastIndex < text.length) {
+                parts.push(text.substring(lastIndex));
+            }
+
+            return parts.length === 0 ? text : parts;
+        };
+
+        // Parser to turn tagged text into ANSI string
+        const parseToAnsi = (text) => {
+            let result = text;
+
+            const process = (str) => {
+                return str.replace(/<([a-zA-Z0-9-]+)>(.*?)<\/\1>/gs, (match, tag, content) => {
+                    let ansiCode = '';
+
+                    if (STYLES[tag]) {
+                        ansiCode = `\u001b[${STYLES[tag].code}m`;
+                    } else if (FG_COLORS[tag]) {
+                        // Use the full ANSI sequence defined in FG_COLORS
+                        ansiCode = `\u001b[${FG_COLORS[tag].ansi}m`;
+                    } else if (BG_COLORS[tag]) {
+                        ansiCode = `\u001b[0;${BG_COLORS[tag].code}m`;
+                    }
+
+                    const inner = process(content);
+
+                    return `${ansiCode}${inner}\u001b[0m`;
+                });
+            };
+
+            return process(result);
+        };
+
+        const App = () => {
+            const [text, setText] = useState("Welcome to the <bold><bright-red>ANSI Generator</bright-red></bold>!\n\nTry the new <bright-blue>Bright Colors</bright-blue> palette!\n\n1. Type your text here.\n2. Highlight a part.\n3. Click a color button above.\n4. Copy the code!");
+            const textareaRef = useRef(null);
+            const [copyStatus, setCopyStatus] = useState('idle');
+
+            const handleInsert = (tag) => {
+                wrapSelection(textareaRef, tag);
+            };
+
+            const handleCopy = () => {
+                const ansi = parseToAnsi(text);
+                const codeBlock = "```ansi\n" + ansi + "\n```";
+
+                try {
+                    const textArea = document.createElement("textarea");
+                    textArea.value = codeBlock;
+
+                    textArea.style.top = "0";
+                    textArea.style.left = "0";
+                    textArea.style.position = "fixed";
+                    textArea.style.opacity = "0";
+
+                    document.body.appendChild(textArea);
+                    textArea.focus();
+                    textArea.select();
+
+                    const successful = document.execCommand('copy');
+                    document.body.removeChild(textArea);
+
+                    if (successful) {
+                        setCopyStatus('copied');
+                        setTimeout(() => setCopyStatus('idle'), 2000);
+                    } else {
+                        throw new Error("execCommand returned false");
+                    }
+                } catch (err) {
+                    console.error('Fallback copy failed', err);
+                    setCopyStatus('error');
+                }
+            };
+
+            return (
+                <div className="flex flex-col h-screen max-w-6xl mx-auto p-4 gap-4">
+
+                    {/* Header */}
+                    <header className="flex items-center justify-between pb-4 border-b border-gray-700 shrink-0">
+                        <div className="flex items-center gap-3">
+                            <div className="bg-[#5865F2] p-2 rounded-lg">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-white"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg>
+                            </div>
+                            <div>
+                                <h1 className="text-xl font-bold text-gray-100">Discord ANSI Generator</h1>
+                                <p className="text-xs text-gray-400">Style text for Discord code blocks</p>
+                            </div>
+                        </div>
+                        <button
+                            onClick={handleCopy}
+                            className={`flex items-center gap-2 px-4 py-2 rounded font-medium transition-all ${
+                                copyStatus === 'copied'
+                                ? 'bg-green-500 hover:bg-green-600 text-white'
+                                : 'bg-[#5865F2] hover:bg-[#4752c4] text-white'
+                            }`}
+                        >
+                            {copyStatus === 'copied' ? (
+                                <>
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    Copied!
+                                </>
+                            ) : (
+                                <>
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                                    Copy Discord Code
+                                </>
+                            )}
+                        </button>
+                    </header>
+
+                    {/* Main Toolbar */}
+                    <div className="flex flex-col md:flex-row gap-6 bg-[#2b2d31] p-3 rounded-lg border border-[#1e1f22] shadow-sm shrink-0 overflow-x-auto">
+
+                        {/* Styles */}
+                        <div className="flex flex-col justify-center gap-2 border-r border-gray-600 pr-4 min-w-fit">
+                            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Decor</span>
+                            <div className="flex gap-2">
+                            {Object.entries(STYLES).map(([key, style]) => (
+                                <button
+                                    key={key}
+                                    onClick={() => handleInsert(key)}
+                                    className="w-8 h-8 flex items-center justify-center rounded bg-[#313338] hover:bg-[#404249] transition text-gray-200 font-semibold border border-gray-700"
+                                    title={style.label}
+                                >
+                                    {key === 'bold' && <span className="font-bold">B</span>}
+                                    {key === 'underline' && <span className="underline">U</span>}
+                                </button>
+                            ))}
+                            </div>
+                        </div>
+
+                        {/* Text Colors (Expanded) */}
+                        <div className="flex flex-col justify-center gap-2 border-r border-gray-600 pr-4">
+                             <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Text Color (Normal & Bright)</span>
+                             <div className="grid grid-cols-8 gap-2">
+                                {Object.entries(FG_COLORS).map(([key, color]) => (
+                                    <button
+                                        key={key}
+                                        onClick={() => handleInsert(key)}
+                                        className={`w-6 h-6 rounded-full hover:scale-125 transition border border-gray-600 flex items-center justify-center ${color.className || ''}`}
+                                        style={{ backgroundColor: color.color }}
+                                        title={color.label}
+                                    >
+                                        {/* Use a tiny dot to signify "Bright" variants visually */}
+                                        {key.startsWith('bright') && <div className="w-1.5 h-1.5 bg-white rounded-full shadow-sm opacity-80"></div>}
+                                    </button>
+                                ))}
+                             </div>
+                        </div>
+
+                         {/* BG Colors */}
+                         <div className="flex flex-col justify-center gap-2">
+                             <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Background</span>
+                             <div className="grid grid-cols-4 gap-2">
+                                {Object.entries(BG_COLORS).map(([key, color]) => (
+                                    <button
+                                        key={key}
+                                        onClick={() => handleInsert(key)}
+                                        className="w-6 h-6 rounded hover:scale-110 transition border border-gray-600 relative overflow-hidden"
+                                        style={{ backgroundColor: color.color }}
+                                        title={color.label}
+                                    >
+                                    </button>
+                                ))}
+                             </div>
+                        </div>
+                    </div>
+
+                    {/* Editors Grid */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 grow min-h-0">
+
+                        {/* Input Side */}
+                        <div className="flex flex-col gap-2 h-full min-h-0">
+                            <div className="flex justify-between items-center">
+                                <label className="text-xs font-bold text-gray-400 uppercase">Input (Raw Text)</label>
+                            </div>
+                            <textarea
+                                ref={textareaRef}
+                                value={text}
+                                onChange={(e) => setText(e.target.value)}
+                                className="w-full h-full bg-[#2b2d31] border border-[#1e1f22] rounded-lg p-4 font-mono text-sm resize-none focus:outline-none focus:border-[#5865F2] text-gray-300 leading-relaxed"
+                                placeholder="Type something..."
+                                spellCheck="false"
+                            />
+                        </div>
+
+                        {/* Preview Side */}
+                        <div className="flex flex-col gap-2 h-full min-h-0">
+                            <label className="text-xs font-bold text-gray-400 uppercase">Discord Preview</label>
+                            <div className="w-full h-full bg-[#2b2d31] border border-[#1e1f22] rounded-lg p-4 overflow-auto relative">
+                                {/* Mocking Discord Code Block UI */}
+                                <div className="text-xs text-gray-500 mb-1 font-mono">ANSI</div>
+                                <div className="font-mono text-sm whitespace-pre-wrap leading-relaxed">
+                                    {parseToReact(text)}
+                                </div>
+                            </div>
+                        </div>
+
+                    </div>
+
+                    <div className="text-center text-xs text-gray-500 py-2 shrink-0">
+                        Tip: Bright colors in Discord are created by combining Bold with a color.
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+
+    <!-- Initialize Lucide Icons -->
+    <script>
+        lucide.createIcons();
+    </script>
+</body>
+</html>
